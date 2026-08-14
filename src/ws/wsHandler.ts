@@ -53,13 +53,14 @@ export function setupWebSocket(wss: WebSocketServer, observerManager: ObserverMa
   wss.on('connection', (ws: WebSocket, req) => {
     console.log('[WebSocket] Novo cliente conectado:', req.socket.remoteAddress);
 
-    // Send initial state with session authToken
+    // Send initial state with session authToken and twitchConfig
     sendToClient(ws, {
       type: 'INIT_STATE',
       payload: {
         streams: observerManager.getStreams(),
         recentMessages: observerManager.getRecentMessages(),
-        authToken: sessionToken
+        authToken: sessionToken,
+        twitchConfig: observerManager.getTwitchConfig()
       }
     });
 
@@ -99,13 +100,23 @@ export function setupWebSocket(wss: WebSocketServer, observerManager: ObserverMa
             break;
           }
 
+          case 'UPDATE_TWITCH_CONFIG': {
+            observerManager.updateTwitchConfig(clientMsg.payload);
+            broadcast({
+              type: 'TWITCH_CONFIG_UPDATED',
+              payload: { config: observerManager.getTwitchConfig() }
+            });
+            break;
+          }
+
           case 'GET_STATE': {
             sendToClient(ws, {
               type: 'INIT_STATE',
               payload: {
                 streams: observerManager.getStreams(),
                 recentMessages: observerManager.getRecentMessages(),
-                authToken: sessionToken
+                authToken: sessionToken,
+                twitchConfig: observerManager.getTwitchConfig()
               }
             });
             break;

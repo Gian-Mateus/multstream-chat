@@ -5,7 +5,7 @@ import { BaseObserver } from './observers/BaseObserver.js';
 import { TwitchObserver } from './observers/TwitchObserver.js';
 import { YouTubeObserver } from './observers/YouTubeObserver.js';
 import { GenericObserver } from './observers/GenericObserver.js';
-import { ChatMessage, ChatStreamConfig, PlatformType } from '../shared/types.js';
+import { ChatMessage, ChatStreamConfig, PlatformType, TwitchWSConfig } from '../shared/types.js';
 
 export class ObserverManager extends EventEmitter {
   private observers: Map<string, BaseObserver> = new Map();
@@ -13,6 +13,8 @@ export class ObserverManager extends EventEmitter {
   private maxHistoryPerChat = 50;
   private metricsTimer: NodeJS.Timeout | null = null;
   private storageFile: string;
+  private twitchConfigFile: string;
+  private twitchConfig: TwitchWSConfig;
 
   constructor() {
     super();
@@ -21,10 +23,53 @@ export class ObserverManager extends EventEmitter {
       fs.mkdirSync(dataDir, { recursive: true });
     }
     this.storageFile = path.resolve(dataDir, 'streams.json');
+    this.twitchConfigFile = path.resolve(dataDir, 'twitch_config.json');
+
+    this.twitchConfig = this.loadTwitchConfig();
 
     this.metricsTimer = setInterval(() => {
       this.broadcastMetrics();
     }, 1000);
+  }
+
+  public getTwitchConfig(): TwitchWSConfig {
+    return { ...this.twitchConfig };
+  }
+
+  private loadTwitchConfig(): TwitchWSConfig {
+    const defaultConfig: TwitchWSConfig = {
+      serverUrl: 'wss://irc-ws.chat.twitch.tv:443',
+      nickPrefix: 'justinfan',
+      oauthToken: '',
+      capabilities: ['twitch.tv/tags', 'twitch.tv/commands'],
+      maxReconnectAttempts: 5
+    };
+
+    try {
+      if (fs.existsSync(this.twitchConfigFile)) {
+        const raw = fs.readFileSync(this.twitchConfigFile, 'utf-8');
+        return { ...defaultConfig, ...JSON.parse(raw) };
+      }
+    } catch (e) {
+      console.error('[ObserverManager] Erro ao carregar twitch_config.json:', e);
+    }
+    return defaultConfig;
+  }
+
+  public updateTwitchConfig(newConfig: TwitchWSConfig): void {
+    this.twitchConfig = { ...newConfig };
+    try {
+      fs.writeFileSync(this.twitchConfigFile, JSON.stringify(this.twitchConfig, null, 2), 'utf-8');
+    } catch (e) {
+      console.error('[ObserverManager] Erro ao salvar twitch_config.json:', e);
+    }
+
+    // Update active Twitch Observers
+    for (const observer of this.observers.values()) {
+      if (observer instanceof TwitchObserver) {
+        observer.updateConfig(this.twitchConfig);
+      }
+    }
   }
 
   public async loadSavedStreams(): Promise<void> {
@@ -79,7 +124,7 @@ export class ObserverManager extends EventEmitter {
 
     let observer: BaseObserver;
     if (platform === 'twitch') {
-      observer = new TwitchObserver(id, cleanUrl, channelName);
+      observer = new TwitchObserver(id, cleanUrl, channelName, this.twitchConfig);
     } else if (platform === 'youtube') {
       observer = new YouTubeObserver(id, cleanUrl, channelName);
     } else {

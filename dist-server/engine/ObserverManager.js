@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { EventEmitter } from 'events';
 import { TwitchObserver } from './observers/TwitchObserver.js';
 import { YouTubeObserver } from './observers/YouTubeObserver.js';
@@ -7,13 +9,95 @@ export class ObserverManager extends EventEmitter {
     recentMessages = new Map();
     maxHistoryPerChat = 50;
     metricsTimer = null;
+    storageFile;
+    twitchConfigFile;
+    twitchConfig;
     constructor() {
         super();
+        const dataDir = path.resolve(process.cwd(), 'data');
+        if (!fs.existsSync(dataDir)) {
+            fs.mkdirSync(dataDir, { recursive: true });
+        }
+        this.storageFile = path.resolve(dataDir, 'streams.json');
+        this.twitchConfigFile = path.resolve(dataDir, 'twitch_config.json');
+        this.twitchConfig = this.loadTwitchConfig();
         this.metricsTimer = setInterval(() => {
             this.broadcastMetrics();
         }, 1000);
     }
-    async addStream(urlStr) {
+    getTwitchConfig() {
+        return { ...this.twitchConfig };
+    }
+    loadTwitchConfig() {
+        const defaultConfig = {
+            serverUrl: 'wss://irc-ws.chat.twitch.tv:443',
+            nickPrefix: 'justinfan',
+            oauthToken: '',
+            capabilities: ['twitch.tv/tags', 'twitch.tv/commands'],
+            maxReconnectAttempts: 5
+        };
+        try {
+            if (fs.existsSync(this.twitchConfigFile)) {
+                const raw = fs.readFileSync(this.twitchConfigFile, 'utf-8');
+                return { ...defaultConfig, ...JSON.parse(raw) };
+            }
+        }
+        catch (e) {
+            console.error('[ObserverManager] Erro ao carregar twitch_config.json:', e);
+        }
+        return defaultConfig;
+    }
+    updateTwitchConfig(newConfig) {
+        this.twitchConfig = { ...newConfig };
+        try {
+            fs.writeFileSync(this.twitchConfigFile, JSON.stringify(this.twitchConfig, null, 2), 'utf-8');
+        }
+        catch (e) {
+            console.error('[ObserverManager] Erro ao salvar twitch_config.json:', e);
+        }
+        // Update active Twitch Observers
+        for (const observer of this.observers.values()) {
+            if (observer instanceof TwitchObserver) {
+                observer.updateConfig(this.twitchConfig);
+            }
+        }
+    }
+    async loadSavedStreams() {
+        try {
+            if (fs.existsSync(this.storageFile)) {
+                const raw = fs.readFileSync(this.storageFile, 'utf-8');
+                const savedUrls = JSON.parse(raw);
+                if (Array.isArray(savedUrls) && savedUrls.length > 0) {
+                    console.log(`[ObserverManager] Carregando ${savedUrls.length} URLs salvas do disco...`);
+                    for (const url of savedUrls) {
+                        try {
+                            await this.addStreamSilently(url);
+                        }
+                        catch (e) {
+                            console.warn(`[ObserverManager] Erro ao restaurar URL "${url}":`, e);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        catch (e) {
+            console.error('[ObserverManager] Erro ao carregar streams salvas:', e);
+        }
+        // Fallback seed streams if file doesn't exist
+        await this.addStreamSilently('https://twitch.tv/gaules');
+        await this.addStreamSilently('https://youtube.com/live/demo-stream');
+    }
+    saveStreams() {
+        try {
+            const urls = Array.from(this.observers.values()).map(obs => obs.url);
+            fs.writeFileSync(this.storageFile, JSON.stringify(urls, null, 2), 'utf-8');
+        }
+        catch (e) {
+            console.error('[ObserverManager] Erro ao salvar streams no arquivo JSON:', e);
+        }
+    }
+    async addStreamSilently(urlStr) {
         const cleanUrl = urlStr.trim();
         if (!cleanUrl) {
             throw new Error('URL da stream não pode estar vazia.');
@@ -27,7 +111,7 @@ export class ObserverManager extends EventEmitter {
         const id = `chat_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         let observer;
         if (platform === 'twitch') {
-            observer = new TwitchObserver(id, cleanUrl, channelName);
+            observer = new TwitchObserver(id, cleanUrl, channelName, this.twitchConfig);
         }
         else if (platform === 'youtube') {
             observer = new YouTubeObserver(id, cleanUrl, channelName);
@@ -52,6 +136,11 @@ export class ObserverManager extends EventEmitter {
         await observer.start();
         return observer.getConfig();
     }
+    async addStream(urlStr) {
+        const config = await this.addStreamSilently(urlStr);
+        this.saveStreams();
+        return config;
+    }
     async removeStream(id) {
         const observer = this.observers.get(id);
         if (!observer)
@@ -59,6 +148,7 @@ export class ObserverManager extends EventEmitter {
         await observer.stop();
         this.observers.delete(id);
         this.recentMessages.delete(id);
+        this.saveStreams();
         this.emit('streamRemoved', id);
     }
     pauseStream(id) {

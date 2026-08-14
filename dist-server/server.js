@@ -64,14 +64,13 @@ async function startServer() {
             res.sendFile(path.resolve(distPath, 'index.html'));
         });
     }
-    // Seed default demonstration streams
+    // Load saved streams from data/streams.json
     try {
-        console.log('[Server] Inicializando canais de demonstração...');
-        await observerManager.addStream('https://twitch.tv/gaules');
-        await observerManager.addStream('https://youtube.com/live/demo-stream');
+        console.log('[Server] Restaurando streams salvas...');
+        await observerManager.loadSavedStreams();
     }
     catch (err) {
-        console.error('[Server] Erro ao adicionar canais padrões:', err);
+        console.error('[Server] Erro ao carregar streams salvas:', err);
     }
     server.listen(PORT, () => {
         console.log(`=======================================================`);

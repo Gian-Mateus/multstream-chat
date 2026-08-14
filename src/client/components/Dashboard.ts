@@ -1,4 +1,4 @@
-import { ChatMessage, ChatStreamConfig, ServerWSMessage } from '@shared/types';
+import { ChatMessage, ChatStreamConfig, ServerWSMessage, TwitchWSConfig } from '@shared/types';
 import { WebSocketService } from '../websocket';
 
 export class Dashboard {
@@ -9,6 +9,13 @@ export class Dashboard {
   private searchFilters: Map<string, string> = new Map();
   private autoScroll: Map<string, boolean> = new Map();
   private totalMsgsPerSec = 0;
+  private twitchConfig: TwitchWSConfig = {
+    serverUrl: 'wss://irc-ws.chat.twitch.tv:443',
+    nickPrefix: 'justinfan',
+    oauthToken: '',
+    capabilities: ['twitch.tv/tags', 'twitch.tv/commands'],
+    maxReconnectAttempts: 5
+  };
 
   constructor(container: HTMLElement, wsService: WebSocketService) {
     this.container = container;
@@ -27,6 +34,9 @@ export class Dashboard {
           <div class="brand-title">MultiChat Stream</div>
         </div>
         <div class="nav-stats">
+          <button id="btn-open-twitch-config" class="btn-twitch-config" title="Configurações do WebSocket IRC da Twitch">
+            🟣 Twitch WS Config
+          </button>
           <button id="btn-open-modal" class="btn-info-connection" title="Ver dados de conexão para integração externa">
             🔌 Dados de Conexão
           </button>
@@ -94,6 +104,61 @@ export class Dashboard {
         </section>
       </main>
 
+      <!-- TWITCH WS CONFIG MODAL -->
+      <div id="twitch-config-modal" class="modal-overlay">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h3 class="modal-title">🟣 Configurações da Conexão WebSocket Twitch (IRC)</h3>
+            <button id="btn-close-twitch-modal" class="btn-modal-close">✕</button>
+          </div>
+          <form id="twitch-config-form" class="modal-body">
+            <div class="info-box">
+              <label class="info-label" for="tw-server-url">Servidor WebSocket (Twitch IRC):</label>
+              <input type="text" id="tw-server-url" class="info-input" placeholder="wss://irc-ws.chat.twitch.tv:443" required />
+            </div>
+
+            <div class="info-box">
+              <label class="info-label" for="tw-nick-prefix">Prefixo de Nick (Anônimo / Bot):</label>
+              <input type="text" id="tw-nick-prefix" class="info-input" placeholder="justinfan" required />
+              <small class="form-subtitle">Para acesso anônimo sem login, utilize 'justinfan' seguido de números.</small>
+            </div>
+
+            <div class="info-box">
+              <label class="info-label" for="tw-oauth-token">OAuth Token (Opcional):</label>
+              <input type="password" id="tw-oauth-token" class="info-input" placeholder="oauth:abcdef123456..." />
+              <small class="form-subtitle">Preencha apenas se desejar autenticar com uma conta real da Twitch (PASS oauth:token).</small>
+            </div>
+
+            <div class="info-box">
+              <span class="info-label">Capacidades IRC (CAP REQ):</span>
+              <div class="checkbox-group">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cap-tags" value="twitch.tv/tags" checked />
+                  twitch.tv/tags (Badges, cores, IDs)
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cap-commands" value="twitch.tv/commands" checked />
+                  twitch.tv/commands (Comandos IRC de sala)
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="cap-membership" value="twitch.tv/membership" />
+                  twitch.tv/membership (Lista de membros/JOIN/PART)
+                </label>
+              </div>
+            </div>
+
+            <div class="info-box">
+              <label class="info-label" for="tw-max-reconnect">Tentativas Máximas de Reconexão:</label>
+              <input type="number" id="tw-max-reconnect" class="info-input" min="1" max="20" value="5" required />
+            </div>
+
+            <div class="modal-footer">
+              <button type="submit" class="btn-save-config">💾 Salvar Configurações</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
       <!-- CONNECTION INFO MODAL -->
       <div id="conn-modal" class="modal-overlay">
         <div class="modal-card">
@@ -154,6 +219,53 @@ export class Dashboard {
         modal.classList.remove('active');
       }
     });
+
+    // Twitch Config Modal Events
+    const twitchModal = this.container.querySelector('#twitch-config-modal') as HTMLElement;
+    const openTwitchBtn = this.container.querySelector('#btn-open-twitch-config');
+    const closeTwitchBtn = this.container.querySelector('#btn-close-twitch-modal');
+    const twitchForm = this.container.querySelector('#twitch-config-form') as HTMLFormElement;
+
+    openTwitchBtn?.addEventListener('click', () => {
+      this.populateTwitchForm();
+      twitchModal?.classList.add('active');
+    });
+
+    closeTwitchBtn?.addEventListener('click', () => {
+      twitchModal?.classList.remove('active');
+    });
+
+    twitchModal?.addEventListener('click', (e) => {
+      if (e.target === twitchModal) {
+        twitchModal.classList.remove('active');
+      }
+    });
+
+    twitchForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const serverUrl = (this.container.querySelector('#tw-server-url') as HTMLInputElement).value.trim();
+      const nickPrefix = (this.container.querySelector('#tw-nick-prefix') as HTMLInputElement).value.trim();
+      const oauthToken = (this.container.querySelector('#tw-oauth-token') as HTMLInputElement).value.trim();
+      const maxReconnectAttempts = parseInt((this.container.querySelector('#tw-max-reconnect') as HTMLInputElement).value, 10) || 5;
+
+      const capabilities: string[] = [];
+      if ((this.container.querySelector('#cap-tags') as HTMLInputElement).checked) capabilities.push('twitch.tv/tags');
+      if ((this.container.querySelector('#cap-commands') as HTMLInputElement).checked) capabilities.push('twitch.tv/commands');
+      if ((this.container.querySelector('#cap-membership') as HTMLInputElement).checked) capabilities.push('twitch.tv/membership');
+
+      const updatedConfig: TwitchWSConfig = {
+        serverUrl,
+        nickPrefix,
+        oauthToken,
+        capabilities,
+        maxReconnectAttempts
+      };
+
+      this.wsService.updateTwitchConfig(updatedConfig);
+      twitchModal?.classList.remove('active');
+      this.showToast('🟣 Configurações do WebSocket Twitch salvas com sucesso!');
+    });
+
     const form = this.container.querySelector('#add-url-form') as HTMLFormElement;
     const urlInput = this.container.querySelector('#url-input') as HTMLInputElement;
 
@@ -175,6 +287,29 @@ export class Dashboard {
         }
       });
     });
+  }
+
+  private populateTwitchForm(): void {
+    if (!this.twitchConfig) return;
+
+    const serverUrlEl = this.container.querySelector('#tw-server-url') as HTMLInputElement;
+    const nickPrefixEl = this.container.querySelector('#tw-nick-prefix') as HTMLInputElement;
+    const oauthTokenEl = this.container.querySelector('#tw-oauth-token') as HTMLInputElement;
+    const maxReconnectEl = this.container.querySelector('#tw-max-reconnect') as HTMLInputElement;
+
+    const capTagsEl = this.container.querySelector('#cap-tags') as HTMLInputElement;
+    const capCmdsEl = this.container.querySelector('#cap-commands') as HTMLInputElement;
+    const capMemEl = this.container.querySelector('#cap-membership') as HTMLInputElement;
+
+    if (serverUrlEl) serverUrlEl.value = this.twitchConfig.serverUrl || 'wss://irc-ws.chat.twitch.tv:443';
+    if (nickPrefixEl) nickPrefixEl.value = this.twitchConfig.nickPrefix || 'justinfan';
+    if (oauthTokenEl) oauthTokenEl.value = this.twitchConfig.oauthToken || '';
+    if (maxReconnectEl) maxReconnectEl.value = (this.twitchConfig.maxReconnectAttempts || 5).toString();
+
+    const caps = this.twitchConfig.capabilities || [];
+    if (capTagsEl) capTagsEl.checked = caps.includes('twitch.tv/tags');
+    if (capCmdsEl) capCmdsEl.checked = caps.includes('twitch.tv/commands');
+    if (capMemEl) capMemEl.checked = caps.includes('twitch.tv/membership');
   }
 
   private currentToken = '';
@@ -279,6 +414,10 @@ asyncio.run(listen_chat())`;
             }
           }
 
+          if (msg.payload.twitchConfig) {
+            this.twitchConfig = msg.payload.twitchConfig;
+          }
+
           msg.payload.streams.forEach(stream => {
             this.streams.set(stream.id, stream);
             this.autoScroll.set(stream.id, true);
@@ -290,6 +429,12 @@ asyncio.run(listen_chat())`;
 
           this.renderGrid();
           this.updateNavStats();
+          break;
+        }
+
+        case 'TWITCH_CONFIG_UPDATED': {
+          this.twitchConfig = msg.payload.config;
+          this.showToast('🟣 Configurações Twitch sincronizadas com o servidor');
           break;
         }
 
@@ -426,6 +571,8 @@ asyncio.run(listen_chat())`;
     const platformLabel = stream.platform === 'twitch' ? 'TWITCH' : stream.platform === 'youtube' ? 'YOUTUBE' : 'GENERIC';
     const isPaused = stream.status === 'paused';
 
+    const iframeUrl = this.getEmbedIframeUrl(stream);
+
     card.innerHTML = `
       <div class="card-header">
         <div class="channel-info">
@@ -440,6 +587,10 @@ asyncio.run(listen_chat())`;
           </div>
         </div>
         <div class="card-controls">
+          ${iframeUrl ? `
+          <button class="btn-icon btn-iframe-toggle" id="btn-iframe-${stream.id}" title="Alternar visualização iFrame do Chat da Plataforma">
+            📺
+          </button>` : ''}
           <button class="btn-icon btn-pause" id="btn-pause-${stream.id}" title="${isPaused ? 'Retomar' : 'Pausar'}">
             ${isPaused ? '▶' : '⏸'}
           </button>
@@ -460,7 +611,7 @@ asyncio.run(listen_chat())`;
         </div>
       </div>
 
-      <div class="card-toolbar">
+      <div class="card-toolbar" id="toolbar-${stream.id}">
         <input 
           type="text" 
           class="search-input" 
@@ -470,7 +621,34 @@ asyncio.run(listen_chat())`;
       </div>
 
       <div class="messages-container" id="msgs-${stream.id}"></div>
+      ${iframeUrl ? `
+      <div class="iframe-container" id="iframe-box-${stream.id}" style="display: none;">
+        <iframe src="${iframeUrl}" width="100%" height="100%" frameborder="0" allowfullscreen></iframe>
+      </div>` : ''}
     `;
+
+    const iframeBtn = card.querySelector(`#btn-iframe-${stream.id}`);
+    if (iframeBtn) {
+      iframeBtn.addEventListener('click', () => {
+        const msgsBox = card.querySelector(`#msgs-${stream.id}`) as HTMLElement;
+        const iframeBox = card.querySelector(`#iframe-box-${stream.id}`) as HTMLElement;
+        const toolbar = card.querySelector(`#toolbar-${stream.id}`) as HTMLElement;
+
+        if (iframeBox.style.display === 'none') {
+          iframeBox.style.display = 'block';
+          msgsBox.style.display = 'none';
+          toolbar.style.display = 'none';
+          iframeBtn.classList.add('active');
+          iframeBtn.setAttribute('title', 'Voltar ao feed de mensagens unificado');
+        } else {
+          iframeBox.style.display = 'none';
+          msgsBox.style.display = 'flex';
+          toolbar.style.display = 'flex';
+          iframeBtn.classList.remove('active');
+          iframeBtn.setAttribute('title', 'Alternar visualização iFrame do Chat da Plataforma');
+        }
+      });
+    }
 
     const pauseBtn = card.querySelector(`#btn-pause-${stream.id}`);
     pauseBtn?.addEventListener('click', () => {
@@ -619,6 +797,20 @@ asyncio.run(listen_chat())`;
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#039;');
+  }
+
+  private getEmbedIframeUrl(stream: ChatStreamConfig): string | null {
+    const host = window.location.hostname || 'localhost';
+    if (stream.platform === 'twitch') {
+      return `https://www.twitch.tv/embed/${stream.channelName.toLowerCase()}/chat?parent=${host}`;
+    }
+    if (stream.platform === 'youtube') {
+      const vMatch = stream.url.match(/(?:v=|\/live\/|\/v\/|youtu\.be\/|\/embed\/)([a-zA-Z0-9_-]{11})/);
+      if (vMatch) {
+        return `https://www.youtube.com/live_chat?v=${vMatch[1]}&embed_domain=${host}`;
+      }
+    }
+    return null;
   }
 
   private showToast(message: string, isError = false): void {

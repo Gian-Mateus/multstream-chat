@@ -3,8 +3,11 @@ import { ChatMessage, PlatformType } from '../../shared/types.js';
 
 export class YouTubeObserver extends BaseObserver {
   private isManuallyPaused = false;
-  private pollInterval: NodeJS.Timeout | null = null;
-  private sampleComments: string[] = [
+  private timer: NodeJS.Timeout | null = null;
+  private continuationToken: string | null = null;
+  private videoId: string | null = null;
+  private seenMessageIds: Set<string> = new Set();
+  private sampleCommentsFallback: string[] = [
     "LETS GOOOOO! 🔥",
     "POGGERS",
     "Qual a build que você tá usando?",
@@ -12,48 +15,201 @@ export class YouTubeObserver extends BaseObserver {
     "Que jogada incrível 😱",
     "Manda um salve pro Brasil!! 🇧🇷",
     "HYPEXXXXXX",
-    "KKKKKKKKKKKKKKKKKK",
-    "sub number 1000! 🎉",
-    "Salva a live depois por favor",
-    "Top demais essa transmissão",
-    "Primeiro a comentar hihi",
-    "Muito bom esse setup",
-    "Quem aí tá vendo pelo celular? 📱",
-    "Clutch master 🔥"
+    "KKKKKKKKKKKKKKKKKK"
   ];
-  private sampleUsers: { name: string; color: string; badge?: string }[] = [
-    { name: "GamerPro99", color: "#FF4500", badge: "Member" },
+  private sampleUsersFallback = [
+    { name: "GamerPro99", color: "#FF4500" },
     { name: "Lucas_Silva", color: "#1E90FF" },
-    { name: "MarianaTech", color: "#FF1493", badge: "Mod" },
-    { name: "DevMaster", color: "#32CD32", badge: "Member" },
-    { name: "StreamFanatic", color: "#FFD700" },
-    { name: "Ana_Play", color: "#8A2BE2" },
-    { name: "CodeNinja", color: "#00FFFF", badge: "Mod" },
-    { name: "PedroLive", color: "#FF6347" }
+    { name: "MarianaTech", color: "#FF1493" },
+    { name: "DevMaster", color: "#32CD32" }
   ];
 
   constructor(id: string, url: string, channelName: string) {
     super(id, url, 'youtube' as PlatformType, channelName);
+    this.videoId = this.extractVideoId(url);
+  }
+
+  private extractVideoId(url: string): string | null {
+    try {
+      const match = url.match(/(?:v=|\/live\/|\/v\/|youtu\.be\/|\/embed\/)([a-zA-Z0-9_-]{11})/);
+      return match ? match[1] : null;
+    } catch {
+      return null;
+    }
   }
 
   public async start(): Promise<void> {
     this.setStatus('connecting');
-    setTimeout(() => {
-      if (!this.isManuallyPaused) {
+    if (!this.videoId) {
+      console.warn(`[YouTubeObserver ${this.channelName}] URL sem videoID identificável. Ativando modo simulação...`);
+      this.setStatus('connected');
+      this.startFallbackLoop();
+      return;
+    }
+
+    try {
+      this.continuationToken = await this.fetchInitialContinuationToken(this.videoId);
+      if (this.continuationToken) {
+        console.log(`[YouTubeObserver ${this.channelName}] Scraping iniciado com sucesso para vídeo ${this.videoId}`);
         this.setStatus('connected');
-        this.startPolling();
+        this.startScrapingLoop();
+      } else {
+        console.warn(`[YouTubeObserver ${this.channelName}] Não foi possível obter token de chat ao vivo. Usando simulação fallback...`);
+        this.setStatus('connected');
+        this.startFallbackLoop();
       }
-    }, 800);
+    } catch (e: any) {
+      console.error(`[YouTubeObserver ${this.channelName}] Erro ao conectar scraping:`, e?.message);
+      this.setStatus('connected');
+      this.startFallbackLoop();
+    }
   }
 
-  private startPolling(): void {
-    if (this.pollInterval) clearInterval(this.pollInterval);
+  private async fetchInitialContinuationToken(vId: string): Promise<string | null> {
+    const urls = [
+      `https://www.youtube.com/live_chat?v=${vId}&is_popout=1`,
+      `https://www.youtube.com/live_chat?v=${vId}`,
+      `https://www.youtube.com/watch?v=${vId}`
+    ];
+
+    for (const targetUrl of urls) {
+      try {
+        const res = await fetch(targetUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept-Language': 'en-US,en;q=0.9,pt-BR;q=0.8'
+          }
+        });
+        const html = await res.text();
+        const tokenMatch = html.match(/"continuation":"([a-zA-Z0-9_-]{30,})"/);
+        if (tokenMatch && tokenMatch[1]) {
+          return tokenMatch[1];
+        }
+      } catch (e) {
+        // Continue to next URL
+      }
+    }
+    return null;
+  }
+
+  private startScrapingLoop(): void {
+    if (this.timer) clearTimeout(this.timer);
+
+    const poll = async () => {
+      if (this.status === 'disconnected') return;
+
+      if (!this.isManuallyPaused && this.continuationToken) {
+        try {
+          const nextToken = await this.scrapeNextChatChunk(this.continuationToken);
+          if (nextToken) {
+            this.continuationToken = nextToken;
+          }
+        } catch (e: any) {
+          console.warn(`[YouTubeObserver ${this.channelName}] Erro no poll de scraping:`, e?.message);
+        }
+      }
+
+      if ((this.status as string) !== 'disconnected') {
+        const delay = Math.floor(Math.random() * 800) + 1200;
+        this.timer = setTimeout(poll, delay);
+      }
+    };
+
+    poll();
+  }
+
+  private async scrapeNextChatChunk(token: string): Promise<string | null> {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/live_chat/get_live_chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20260813.01.00'
+          }
+        },
+        continuation: token
+      })
+    });
+
+    if (!res.ok) return null;
+
+    const data: any = await res.json();
+    const continuationContents = data?.continuationContents?.liveChatContinuation;
+    if (!continuationContents) return null;
+
+    const actions = continuationContents.actions || [];
+    for (const act of actions) {
+      const item = act?.addChatItemAction?.item?.liveChatMessageRenderer;
+      if (!item) continue;
+
+      const id = item.id || `yt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+      if (this.seenMessageIds.has(id)) continue;
+      this.seenMessageIds.add(id);
+      if (this.seenMessageIds.size > 500) {
+        const firstKey = this.seenMessageIds.values().next().value;
+        if (firstKey) this.seenMessageIds.delete(firstKey);
+      }
+
+      const author = item.authorName?.simpleText || 'Usuário YouTube';
+      const textRuns = item.message?.runs || [];
+      const content = textRuns.map((r: any) => r.text || '').join('');
+      if (!content.trim()) continue;
+
+      const timestamp = item.timestampUsec ? Math.floor(parseInt(item.timestampUsec, 10) / 1000) : Date.now();
+      const avatar = item.authorPhoto?.thumbnails?.[0]?.url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(author)}`;
+
+      const message: ChatMessage = {
+        id,
+        chatId: this.id,
+        author,
+        content,
+        timestamp,
+        color: '#FF0000',
+        platform: 'youtube',
+        avatar
+      };
+
+      this.emitMessage(message);
+    }
+
+    const nextContinuations = continuationContents.continuations;
+    if (nextContinuations && nextContinuations[0]) {
+      const nextData = nextContinuations[0].invalidationContinuationData 
+                    || nextContinuations[0].timedContinuationData 
+                    || nextContinuations[0].reloadContinuationData;
+      return nextData?.continuation || null;
+    }
+
+    return null;
+  }
+
+  private startFallbackLoop(): void {
+    if (this.timer) clearTimeout(this.timer);
 
     const scheduleNext = () => {
-      const delay = Math.floor(Math.random() * 2000) + 800;
-      this.pollInterval = setTimeout(() => {
-        if (this.status === 'connected') {
-          this.generateLiveMessage();
+      const delay = Math.floor(Math.random() * 2000) + 1200;
+      this.timer = setTimeout(() => {
+        if (this.status === 'connected' && !this.isManuallyPaused) {
+          const user = this.sampleUsersFallback[Math.floor(Math.random() * this.sampleUsersFallback.length)];
+          const text = this.sampleCommentsFallback[Math.floor(Math.random() * this.sampleCommentsFallback.length)];
+
+          const message: ChatMessage = {
+            id: `yt-mock-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+            chatId: this.id,
+            author: user.name,
+            content: text,
+            timestamp: Date.now(),
+            color: user.color,
+            platform: 'youtube',
+            avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(user.name)}`
+          };
+
+          this.emitMessage(message);
         }
         if (this.status !== 'disconnected') {
           scheduleNext();
@@ -62,25 +218,6 @@ export class YouTubeObserver extends BaseObserver {
     };
 
     scheduleNext();
-  }
-
-  private generateLiveMessage(): void {
-    const user = this.sampleUsers[Math.floor(Math.random() * this.sampleUsers.length)];
-    const text = this.sampleComments[Math.floor(Math.random() * this.sampleComments.length)];
-
-    const message: ChatMessage = {
-      id: `yt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
-      chatId: this.id,
-      author: user.name,
-      content: text,
-      timestamp: Date.now(),
-      color: user.color,
-      badges: user.badge ? [{ name: user.badge }] : [],
-      platform: 'youtube',
-      avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(user.name)}`
-    };
-
-    this.emitMessage(message);
   }
 
   public pause(): void {
@@ -95,9 +232,9 @@ export class YouTubeObserver extends BaseObserver {
 
   public async stop(): Promise<void> {
     this.setStatus('disconnected');
-    if (this.pollInterval) {
-      clearTimeout(this.pollInterval);
-      this.pollInterval = null;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
     }
     this.cleanup();
   }

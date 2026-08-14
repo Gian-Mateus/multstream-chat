@@ -105,6 +105,10 @@ export class WebSocketService {
     this.send({ type: 'RESUME_CHAT', payload: { chatId } });
   }
 
+  public updateTwitchConfig(config: import('@shared/types').TwitchWSConfig): void {
+    this.send({ type: 'UPDATE_TWITCH_CONFIG', payload: config });
+  }
+
   public onMessage(handler: MessageHandler): () => void {
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);

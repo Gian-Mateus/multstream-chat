@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 import { BaseObserver } from './BaseObserver.js';
-import { ChatMessage, PlatformType } from '../../shared/types.js';
+import { ChatMessage, PlatformType, TwitchWSConfig } from '../../shared/types.js';
 
 export class TwitchObserver extends BaseObserver {
   private ws: WebSocket | null = null;
@@ -8,9 +8,25 @@ export class TwitchObserver extends BaseObserver {
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private config: TwitchWSConfig;
 
-  constructor(id: string, url: string, channelName: string) {
+  constructor(id: string, url: string, channelName: string, config?: TwitchWSConfig) {
     super(id, url, 'twitch' as PlatformType, channelName.toLowerCase());
+    this.config = config || {
+      serverUrl: 'wss://irc-ws.chat.twitch.tv:443',
+      nickPrefix: 'justinfan',
+      capabilities: ['twitch.tv/tags', 'twitch.tv/commands'],
+      maxReconnectAttempts: 5
+    };
+    this.maxReconnectAttempts = this.config.maxReconnectAttempts;
+  }
+
+  public updateConfig(config: TwitchWSConfig): void {
+    this.config = config;
+    this.maxReconnectAttempts = config.maxReconnectAttempts;
+    if (this.ws) {
+      this.stop().then(() => this.start());
+    }
   }
 
   public async start(): Promise<void> {
@@ -20,13 +36,24 @@ export class TwitchObserver extends BaseObserver {
 
   private connect(): void {
     try {
-      this.ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+      const serverUrl = this.config.serverUrl || 'wss://irc-ws.chat.twitch.tv:443';
+      this.ws = new WebSocket(serverUrl);
 
       this.ws.on('open', () => {
         this.reconnectAttempts = 0;
-        this.ws?.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
-        const randomNum = Math.floor(10000 + Math.random() * 89999);
-        this.ws?.send(`NICK justinfan${randomNum}`);
+        const caps = (this.config.capabilities && this.config.capabilities.length > 0)
+          ? this.config.capabilities.join(' ')
+          : 'twitch.tv/tags twitch.tv/commands';
+
+        this.ws?.send(`CAP REQ :${caps}`);
+
+        if (this.config.oauthToken && this.config.oauthToken.trim()) {
+          const token = this.config.oauthToken.startsWith('oauth:') ? this.config.oauthToken : `oauth:${this.config.oauthToken}`;
+          this.ws?.send(`PASS ${token}`);
+        }
+
+        const nick = this.config.nickPrefix ? `${this.config.nickPrefix}${Math.floor(10000 + Math.random() * 89999)}` : `justinfan${Math.floor(10000 + Math.random() * 89999)}`;
+        this.ws?.send(`NICK ${nick}`);
         this.ws?.send(`JOIN #${this.channelName}`);
 
         if (!this.isManuallyPaused) {
